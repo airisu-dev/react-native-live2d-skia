@@ -13,6 +13,7 @@
 // Failed checks are results, not errors: the exit code is 1 only when the run itself broke, or with
 // --fail-on-incompatible when a check other than deprecations failed.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -23,9 +24,12 @@ import {
   describeDrift,
   diffBindings,
   hasDrifted,
-  LIB_ARCHIVE,
-  libPackageOf,
+  type LibSource,
+  libSourceOf,
   missingFromLib,
+  NPM_LIB_ARCHIVE,
+  RELEASE_LIB_ARCHIVE,
+  type SkiaBinaries,
 } from './skiaNative'
 
 export type SkiaPackage = 'react-native-skia' | '@shopify/react-native-skia'
@@ -378,19 +382,21 @@ export function checkBindings(
   return { ok: !hasDrifted(drift), output: hasDrifted(drift) ? describeDrift(drift) : '' }
 }
 
-/**
- * Every Skia function our code needs is defined in that release's prebuilt libskia.a (arm64): a
- * header can declare a function the library no longer has, and the app would fail to link.
- */
-function checkLink(skiaDir: string, symbols: string[], dir: string, nm: string): CheckResult {
-  const lib = libPackageOf(
-    JSON.parse(fs.readFileSync(path.join(skiaDir, 'package.json'), 'utf8')) as {
-      dependencies?: Record<string, string>
-    },
-  )
-  if (!lib) return { ok: false, output: 'package.json names no prebuilt Skia library package' }
-  const libDir = path.join(dir, 'lib')
-  fs.mkdirSync(libDir, { recursive: true })
+// By sha256: releases share binaries.
+const releaseSymbols = new Map<string, Set<string>>()
+
+function definedIn(archive: string, nm: string, name: string): Set<string> {
+  const listed = run(nm, ['--defined-only', '--demangle', posix(archive)])
+  if (listed.code !== 0)
+    throw new Error(`llvm-nm failed on ${name}: ${trimOutput(listed.output, 5)}`)
+  return definedSymbols(listed.stdout)
+}
+
+function npmLibSymbols(
+  lib: Extract<LibSource, { kind: 'npm' }>,
+  libDir: string,
+  nm: string,
+): Set<string> | string {
   const pack = run('npm', [
     'pack',
     `${lib.name}@${lib.version}`,
@@ -399,22 +405,60 @@ function checkLink(skiaDir: string, symbols: string[], dir: string, nm: string):
     libDir,
   ])
   if (pack.code !== 0)
-    return {
-      ok: false,
-      output: `npm pack ${lib.name}@${lib.version} failed: ${trimOutput(pack.output, 5)}`,
-    }
+    return `npm pack ${lib.name}@${lib.version} failed: ${trimOutput(pack.output, 5)}`
   const tgz = pack.stdout.trim().split('\n').pop()!
   // Only the arm64 archive; relative paths, as in fetchPackage.
-  const tar = run('tar', ['-xzf', tgz, LIB_ARCHIVE], libDir)
-  if (tar.code !== 0)
-    return { ok: false, output: `couldn't unpack ${tgz}: ${trimOutput(tar.output, 5)}` }
-  const listed = run(nm, ['--defined-only', '--demangle', posix(path.join(libDir, LIB_ARCHIVE))])
-  if (listed.code !== 0)
-    throw new Error(`llvm-nm failed on ${lib.name}: ${trimOutput(listed.output, 5)}`)
-  const missing = missingFromLib(symbols, definedSymbols(listed.stdout))
+  const tar = run('tar', ['-xzf', tgz, NPM_LIB_ARCHIVE], libDir)
+  if (tar.code !== 0) return `couldn't unpack ${tgz}: ${trimOutput(tar.output, 5)}`
+  return definedIn(path.join(libDir, NPM_LIB_ARCHIVE), nm, lib.name)
+}
+
+function releaseLibSymbols(
+  lib: Extract<LibSource, { kind: 'release' }>,
+  libDir: string,
+  nm: string,
+): Set<string> | string {
+  const cached = releaseSymbols.get(lib.sha256)
+  if (cached) return cached
+  const zip = path.join(libDir, 'skia.zip')
+  const download = run('curl', ['-fsSL', '--retry', '3', '-o', 'skia.zip', lib.url], libDir)
+  // Throws: a network failure says nothing about the release.
+  if (download.code !== 0)
+    throw new Error(`downloading ${lib.url} failed: ${trimOutput(download.output, 5)}`)
+  const sha256 = createHash('sha256').update(fs.readFileSync(zip)).digest('hex')
+  if (sha256 !== lib.sha256)
+    return `${lib.label} has sha256 ${sha256}, not the one in binaries.json`
+  const unzip = run('unzip', ['-q', '-o', 'skia.zip', RELEASE_LIB_ARCHIVE], libDir)
+  if (unzip.code !== 0) return `couldn't unpack ${lib.label}: ${trimOutput(unzip.output, 5)}`
+  const defined = definedIn(path.join(libDir, RELEASE_LIB_ARCHIVE), nm, lib.label)
+  releaseSymbols.set(lib.sha256, defined)
+  return defined
+}
+
+/**
+ * Every Skia function our code needs is defined in that release's prebuilt libskia.a (arm64): a
+ * header can declare a function the library no longer has, and the app would fail to link.
+ */
+function checkLink(skiaDir: string, symbols: string[], dir: string, nm: string): CheckResult {
+  const readJson = <T>(file: string) =>
+    JSON.parse(fs.readFileSync(path.join(skiaDir, file), 'utf8')) as T
+  const lib = libSourceOf(
+    readJson<{ dependencies?: Record<string, string> }>('package.json'),
+    fs.existsSync(path.join(skiaDir, 'binaries.json'))
+      ? readJson<SkiaBinaries>('binaries.json')
+      : undefined,
+  )
+  if (!lib) return { ok: false, output: 'the release names no prebuilt Skia library' }
+  const libDir = path.join(dir, 'lib')
+  fs.mkdirSync(libDir, { recursive: true })
+  const defined =
+    lib.kind === 'npm' ? npmLibSymbols(lib, libDir, nm) : releaseLibSymbols(lib, libDir, nm)
+  if (typeof defined === 'string') return { ok: false, output: defined }
+  const name = lib.kind === 'npm' ? `${lib.name}@${lib.version}` : lib.label
+  const missing = missingFromLib(symbols, defined)
   return {
     ok: missing.length === 0,
-    output: missing.map((s) => `not in ${lib.name}@${lib.version}: ${s}`).join('\n'),
+    output: missing.map((s) => `not in ${name}: ${s}`).join('\n'),
   }
 }
 

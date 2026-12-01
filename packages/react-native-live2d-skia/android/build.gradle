@@ -77,6 +77,25 @@ def resolveNodePackage(String name, File from) {
   return process.waitFor() == 0 && out ? new File(out) : null
 }
 
+// The folder of Skia's prebuilt libraries: an npm package up to react-native-skia
+// 3.10 and in v2, downloaded by Skia's prepareSkiaBinaries task from 3.11.
+def findSkiaLibs(File skiaDir, boolean graphite) {
+  def libsPackage = graphite ? "react-native-skia-graphite-android" : "react-native-skia-android"
+  def manifest = new groovy.json.JsonSlurper().parse(new File(skiaDir, "package.json"))
+  if (manifest.dependencies?.containsKey(libsPackage)) {
+    def libsPackageDir = resolveNodePackage(libsPackage, skiaDir)
+    return libsPackageDir ? [dir: new File(libsPackageDir, "libs"), downloaded: false] : null
+  }
+  if (!new File(skiaDir, "binaries.json").exists()) return null
+  def localLibs = new File(skiaDir, "libs/android")
+  if (localLibs.exists()) return [dir: localLibs, downloaded: false]
+  def skiaAndroidDir = new File(skiaDir, "android").canonicalFile
+  def skiaProject = rootProject.allprojects.find { it.projectDir.canonicalFile == skiaAndroidDir }
+  if (!skiaProject) return null
+  tasks.matching { it.name == "preBuild" }.configureEach { dependsOn("${skiaProject.path}:prepareSkiaBinaries") }
+  return [dir: new File(skiaProject.buildDir, "binaries"), downloaded: true]
+}
+
 // Drawing in C++ onto Skia canvases (cpp/drawing/SkiaDrawer.cpp) needs the headers,
 // defines and prebuilt libskia.a of the Skia the app uses: react-native-skia
 // (v3, Graphite) or @shopify/react-native-skia (v2, Ganesh), as app.plugin.js
@@ -88,14 +107,15 @@ def skiaCmakeArguments() {
   def appDir = rootProject.projectDir.parentFile
   def skiaDir = resolveNodePackage(name, appDir)
   def graphite = name == "react-native-skia"
-  def libsDir = skiaDir ? resolveNodePackage(graphite ? "react-native-skia-graphite-android" : "react-native-skia-android", skiaDir) : null
+  def libs = skiaDir ? findSkiaLibs(skiaDir, graphite) : null
   def reactNativeDir = resolveNodePackage("react-native", appDir)
-  if (!skiaDir || !libsDir || !reactNativeDir) {
+  if (!skiaDir || !libs || !reactNativeDir) {
     logger.warn("[react-native-live2d-skia] ${name} or its Android binaries not found from ${appDir}: drawing in JS.")
     return []
   }
   return ["-DRN_SKIA_DIR=${skiaDir.absolutePath.replace("\\", "/")}",
-          "-DRN_SKIA_LIBS=${new File(libsDir, "libs").absolutePath.replace("\\", "/")}",
+          "-DRN_SKIA_LIBS=${libs.dir.absolutePath.replace("\\", "/")}",
+          "-DRN_SKIA_LIBS_DOWNLOADED=${libs.downloaded ? "ON" : "OFF"}",
           "-DRN_SKIA_GRAPHITE=${graphite ? "ON" : "OFF"}",
           "-DREACT_NATIVE_DIR=${reactNativeDir.absolutePath.replace("\\", "/")}"]
 }
