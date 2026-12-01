@@ -3,6 +3,7 @@ name: Test Build
 # The `changes` job picks the platforms to build and lists why in the run summary; the rules are in
 # packages/react-native-live2d-skia/scripts/changedAreas.ts. A draft builds nothing until it is
 # ready for review, and the `native-build` label forces both platforms.
+# app-skia3 also builds with the newest react-native-skia.
 on:
   pull_request:
     branches: [main]
@@ -79,7 +80,7 @@ jobs:
         run: bash scripts/fetch-cubism-sdk.sh
 
   android:
-    name: android (${{ matrix.app }})
+    name: android (${{ matrix.app }}, ${{ matrix.skia }} Skia)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: [changes, sdk]
@@ -88,6 +89,10 @@ jobs:
       fail-fast: false
       matrix:
         app: [app-skia3, app-skia2]
+        skia: [locked]
+        include:
+          - app: app-skia3
+            skia: latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,6 +102,8 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - if: matrix.skia == 'latest'
+        run: bash scripts/use-latest-skia.sh
 
       - uses: actions/cache/restore@v4
         with:
@@ -130,9 +137,17 @@ jobs:
       - name: Build debug APK
         working-directory: apps/${{ matrix.app }}/android
         run: ./gradlew :app:assembleDebug -PreactNativeArchitectures=arm64-v8a
+      - name: Check the library draws with Skia in C++
+        run: |
+          nm="$ANDROID_HOME/ndk/${{ steps.ndk.outputs.version }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          lib=$(find packages/react-native-live2d-skia/android/build/intermediates/cxx -name libLive2dSkia.so | head -n 1)
+          if [ -z "$lib" ] || ! "$nm" --demangle "$lib" | grep SkiaDrawer > /dev/null; then
+            echo "::error::libLive2dSkia.so has no SkiaDrawer: the library draws in JS"
+            exit 1
+          fi
 
   ios:
-    name: ios (${{ matrix.app }})
+    name: ios (${{ matrix.app }}, ${{ matrix.skia }} Skia)
     runs-on: macos-26
     timeout-minutes: 90
     needs: [changes, sdk]
@@ -141,6 +156,10 @@ jobs:
       fail-fast: false
       matrix:
         app: [app-skia3, app-skia2]
+        skia: [locked]
+        include:
+          - app: app-skia3
+            skia: latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -150,6 +169,8 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - if: matrix.skia == 'latest'
+        run: bash scripts/use-latest-skia.sh
 
       - uses: actions/cache/restore@v4
         with:
@@ -177,7 +198,13 @@ jobs:
           key: react-native-prebuilt-${{ hashFiles('bun.lock') }}
       - name: Install pods
         working-directory: apps/${{ matrix.app }}/ios
-        run: pod install
+        shell: bash
+        run: |
+          pod install 2>&1 | tee "$RUNNER_TEMP/pod-install.log"
+          if ! grep -F "[Live2dSkia] Drawing with Skia in C++" "$RUNNER_TEMP/pod-install.log" > /dev/null; then
+            echo "::error::The podspec found no Skia: the library draws in JS"
+            exit 1
+          fi
 
       - name: Build for simulator
         working-directory: apps/${{ matrix.app }}

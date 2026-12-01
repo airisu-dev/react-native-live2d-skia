@@ -82,19 +82,38 @@ export function missingFromLib(bindings: string[], defined: Set<string>): string
   return bindings.filter((s) => SKIA_SYMBOL.test(s) && !defined.has(s))
 }
 
-/**
- * The npm package with the prebuilt Skia libraries of a react-native-skia release, from the
- * release's own package.json: `react-native-skia-graphite-android` (v3) or
- * `react-native-skia-android` (v2).
- */
-export function libPackageOf(manifest: {
-  dependencies?: Record<string, string>
-}): { name: string; version: string } | null {
-  for (const [name, version] of Object.entries(manifest.dependencies ?? {})) {
-    if (/^react-native-skia(-graphite)?-android$/.test(name)) return { name, version }
-  }
-  return null
+/** Where a release's prebuilt Skia libraries come from. */
+export type LibSource =
+  | { kind: 'npm'; name: string; version: string }
+  | { kind: 'release'; label: string; url: string; sha256: string }
+
+export interface SkiaBinaries {
+  version?: string
+  assets?: Record<string, { sha256?: string }>
 }
 
-/** Where the arm64 archive is inside that package's tarball. */
-export const LIB_ARCHIVE = 'package/libs/arm64-v8a/libskia.a'
+const RELEASES = 'https://github.com/wcandillon/react-native-skia/releases/download'
+const ANDROID_ASSET = 'skia-graphite-android-arm64-v8a.zip'
+
+/** The npm package the release depends on, otherwise the asset its binaries.json pins. */
+export function libSourceOf(
+  manifest: { dependencies?: Record<string, string> },
+  binaries?: SkiaBinaries,
+): LibSource | null {
+  for (const [name, version] of Object.entries(manifest.dependencies ?? {})) {
+    if (/^react-native-skia(-graphite)?-android$/.test(name)) return { kind: 'npm', name, version }
+  }
+  const version = binaries?.version
+  const sha256 = binaries?.assets?.[ANDROID_ASSET]?.sha256
+  if (!version || !sha256) return null
+  return {
+    kind: 'release',
+    label: `binaries-${version}/${ANDROID_ASSET}`,
+    url: `${RELEASES}/binaries-${version}/${ANDROID_ASSET}`,
+    sha256,
+  }
+}
+
+/** Where the arm64 archive is inside the npm tarball and the release zip. */
+export const NPM_LIB_ARCHIVE = 'package/libs/arm64-v8a/libskia.a'
+export const RELEASE_LIB_ARCHIVE = 'arm64-v8a/libskia.a'

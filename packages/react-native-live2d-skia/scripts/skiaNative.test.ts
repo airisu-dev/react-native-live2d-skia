@@ -6,7 +6,7 @@ import {
   describeDrift,
   diffBindings,
   hasDrifted,
-  libPackageOf,
+  libSourceOf,
   missingFromLib,
 } from './skiaNative'
 
@@ -125,23 +125,44 @@ libskia.a(SkCanvas.o):
     expect(missing).toEqual(['SkCanvas::saveLayer(SkRect const*, SkPaint const*, int)'])
   })
 
+  const asset = 'skia-graphite-android-arm64-v8a.zip'
+  const binaries = { version: '158.0.0', assets: { [asset]: { sha256: 'abc' } } }
+
   test('finds the library package of a v3 and a v2 release', () => {
     expect(
-      libPackageOf({
+      libSourceOf({
         dependencies: {
           'canvaskit-wasm': '0.41.1',
           'react-native-skia-graphite-android': '157.0.0',
         },
       }),
-    ).toEqual({ name: 'react-native-skia-graphite-android', version: '157.0.0' })
-    expect(libPackageOf({ dependencies: { 'react-native-skia-android': '154.0.0' } })).toEqual({
+    ).toEqual({ kind: 'npm', name: 'react-native-skia-graphite-android', version: '157.0.0' })
+    expect(libSourceOf({ dependencies: { 'react-native-skia-android': '154.0.0' } })).toEqual({
+      kind: 'npm',
       name: 'react-native-skia-android',
       version: '154.0.0',
     })
   })
 
-  test('is null when the release names no library package', () => {
-    expect(libPackageOf({ dependencies: { 'canvaskit-wasm': '0.41.1' } })).toBeNull()
-    expect(libPackageOf({})).toBeNull()
+  test('finds the release asset of a release without a library package', () => {
+    expect(libSourceOf({ dependencies: { 'canvaskit-wasm': '0.41.1' } }, binaries)).toEqual({
+      kind: 'release',
+      label: `binaries-158.0.0/${asset}`,
+      url: `https://github.com/wcandillon/react-native-skia/releases/download/binaries-158.0.0/${asset}`,
+      sha256: 'abc',
+    })
+  })
+
+  test('prefers the library package over binaries.json', () => {
+    const source = libSourceOf(
+      { dependencies: { 'react-native-skia-graphite-android': '158.0.0' } },
+      binaries,
+    )
+    expect(source?.kind).toBe('npm')
+  })
+
+  test('is null when the release names no library', () => {
+    expect(libSourceOf({ dependencies: { 'canvaskit-wasm': '0.41.1' } })).toBeNull()
+    expect(libSourceOf({}, { version: '158.0.0', assets: {} })).toBeNull()
   })
 })

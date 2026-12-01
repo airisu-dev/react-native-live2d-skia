@@ -65,9 +65,11 @@ include_directories(
 # export Skia, so link the same prebuilt libskia.a it's built from and use its
 # headers and defines; objects cross over through virtual calls. build.gradle
 # passes the folders of the Skia the app uses, v3 (Graphite) or v2 (Ganesh).
-# Without them, models are drawn in JS (src/drawer.ts).
+# Without them, models are drawn in JS (src/drawer.ts). A downloaded libskia.a
+# may not exist yet when CMake configures.
 set (RN_SKIA_LIBS_ABI "${RN_SKIA_LIBS}/${ANDROID_ABI}")
-if (RN_SKIA_DIR AND EXISTS "${RN_SKIA_LIBS_ABI}/libskia.a" AND EXISTS "${RN_SKIA_DIR}/cpp/api/JsiSkCanvas.h")
+if (RN_SKIA_DIR AND (RN_SKIA_LIBS_DOWNLOADED OR EXISTS "${RN_SKIA_LIBS_ABI}/libskia.a")
+                AND EXISTS "${RN_SKIA_DIR}/cpp/api/JsiSkCanvas.h")
         message(STATUS "react-native-live2d-skia: drawing with Skia in C++ (${RN_SKIA_DIR}, Graphite: ${RN_SKIA_GRAPHITE})")
         add_library(skia STATIC IMPORTED)
         set_target_properties(skia PROPERTIES IMPORTED_LOCATION "${RN_SKIA_LIBS_ABI}/libskia.a")
