@@ -132,7 +132,7 @@
     },
     "packages/react-native-live2d-skia": {
       "name": "@airisu-dev/react-native-live2d-skia",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "react-native-live2d-skia": "cli/build/index.js",
       },
